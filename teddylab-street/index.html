@@ -111,6 +111,9 @@ textarea#out { width: 100%; height: 90px; font: 12px ui-monospace, monospace; di
       <span class="sep"></span>
       <button class="btn" id="undo" title="חזרה (Ctrl+Z)" disabled>↶ חזרה</button>
       <button class="btn" id="redo" title="קדימה (Ctrl+Y)" disabled>קדימה ↷</button>
+      <span class="sep"></span>
+      <button class="btn" data-bg="white" aria-pressed="false">רקע לבן</button>
+      <button class="btn" data-bg="black" aria-pressed="false">רקע שחור</button>
     </div>
     <div class="hint">גרירה לסיבוב · גלגלת לזום · לחיצה על אלמנט לבחירה</div>
   </div>
@@ -854,10 +857,20 @@ document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click'
 setView('persp');
 
 // ---------- theme / resize / loop ----------
+// Scene background: white or black (remembered per viewer)
+const BGKEY = 'teddylab-bg';
+let bgMode = 'white';
+try { bgMode = localStorage.getItem(BGKEY) || 'white'; } catch {}
 function applyScene() {
-  const c = getComputedStyle(document.documentElement).getPropertyValue('--scene').trim() || '#e6e4e0';
-  scene.background = new THREE.Color(c); ground.material.color.set(c);
+  const bg = bgMode === 'black' ? '#000000' : '#ffffff';
+  scene.background = new THREE.Color(bg);
+  ground.material.color.set(bgMode === 'black' ? '#000000' : '#ffffff');
+  document.querySelectorAll('[data-bg]').forEach(b => { const on = b.dataset.bg === bgMode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
 }
+document.querySelectorAll('[data-bg]').forEach(b => b.addEventListener('click', () => {
+  bgMode = b.dataset.bg; try { localStorage.setItem(BGKEY, bgMode); } catch {}
+  applyScene();
+}));
 applyScene();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyScene);
 new MutationObserver(applyScene).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
