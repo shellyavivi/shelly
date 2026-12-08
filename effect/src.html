@@ -12,7 +12,7 @@
   canvas.dragging { cursor: grabbing; }
   canvas.hover { cursor: pointer; }
   .hud {
-    position: fixed; left: 16px; bottom: 16px;
+    position: fixed; left: 16px; bottom: max(16px, env(safe-area-inset-bottom));
     font: 500 12px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     color: #1b1b1d; background: rgba(255,255,255,.55); backdrop-filter: blur(6px);
     border: 1px solid rgba(0,0,0,.12); border-radius: 10px; padding: 10px 12px;
@@ -21,7 +21,7 @@
   .hud b { font-weight: 700; }
   .hud label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
   .hud input[type=range] { width: 120px; accent-color: #1b1b1d; }
-  .hud .row { display: flex; gap: 6px; margin-top: 8px; }
+  .hud .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .hud button {
     font: inherit; border: 1px solid rgba(0,0,0,.25); background: rgba(255,255,255,.7);
     border-radius: 6px; padding: 3px 8px; cursor: pointer; color: inherit;
@@ -37,7 +37,7 @@
 <canvas id="c"></canvas>
 <div class="hud" id="hud">
   <div class="top"><b>Light-reactive hatching</b><button id="min" title="מזער">–</button></div>
-  <div class="hint">גררו את הנקודה הצהובה (האור) · גררו אובייקטים · Shift+גרירה = הרמה · גלגלת על אובייקט = סיבוב · גרירה ברקע = מצלמה</div>
+  <div class="hint">גררו את הנקודה הצהובה (האור) · גררו אובייקטים · Shift+גרירה (או כפתור הרמה) = הרמה · גלגלת על אובייקט = סיבוב · גרירה ברקע = מצלמה</div>
   <label>צפיפות קווים <input id="spacing" type="range" min="3" max="12" step="0.5" value="6"></label>
   <label>עובי קו <input id="weight" type="range" min="0.4" max="2" step="0.05" value="0.9"></label>
   <label>ניגודיות <input id="contrast" type="range" min="0.5" max="2" step="0.05" value="1"></label>
@@ -45,6 +45,7 @@
     <button id="boil">רעד ✎</button>
     <button id="view">תצוגת 3D</button>
     <button id="orbit">אור מסתובב</button>
+    <button id="lift">הרמה ↕</button>
   </div>
 </div>
 
@@ -62,7 +63,7 @@ renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 // ---------- Scene ----------
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
-const target = new THREE.Vector3(0, 0.75, 0);
+const target = new THREE.Vector3(0.2, 0.75, 0);
 let camAz = 0.08, camEl = 0.27, camDist = 11.5;
 function placeCamera() {
   camera.position.set(
@@ -219,6 +220,9 @@ function resize() {
   const w = window.innerWidth, h = window.innerHeight, d = renderer.getPixelRatio();
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
+  // keep the still life in frame on portrait (phone) screens
+  const hf = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(32) / 2) * 1.25);
+  camera.fov = w / h >= 1.25 ? 32 : THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(hf / 2) / (w / h)));
   camera.updateProjectionMatrix();
   rtLit.setSize(w * d, h * d);
   rtNorm.setSize(w * d, h * d);
@@ -248,7 +252,7 @@ function lightScreen() {
 window.__lightScreen = lightScreen;
 function nearLight(e) {
   const s = lightScreen();
-  return Math.hypot(e.clientX - s.x, e.clientY - s.y) < 24;
+  return Math.hypot(e.clientX - s.x, e.clientY - s.y) < (e.pointerType === 'touch' ? 44 : 24);
 }
 
 canvas.addEventListener('pointerdown', (e) => {
@@ -265,8 +269,9 @@ canvas.addEventListener('pointerdown', (e) => {
     const hits = ray.intersectObjects(objects, false);
     if (hits.length) {
       const o = hits[0].object;
-      drag = { type: 'obj', o, lift: e.shiftKey };
-      if (e.shiftKey) {
+      const lift = e.shiftKey || liftMode;
+      drag = { type: 'obj', o, lift };
+      if (lift) {
         const n = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize().negate();
         plane.setFromNormalAndCoplanarPoint(n, hits[0].point);
       } else {
@@ -324,7 +329,9 @@ const $ = (id) => document.getElementById(id);
 $('spacing').oninput = (e) => post.uniforms.spacing.value = +e.target.value;
 $('weight').oninput = (e) => post.uniforms.weight.value = +e.target.value;
 $('contrast').oninput = (e) => post.uniforms.contrast.value = +e.target.value;
-let boil = false, orbit = false, orbitT = 0;
+let boil = false, orbit = false, orbitT = 0, liftMode = false;
+$('lift').onclick = (e) => { liftMode = !liftMode; e.target.classList.toggle('on', liftMode); };
+if (innerWidth < 600) $('hud').classList.add('min');
 $('boil').onclick = (e) => { boil = !boil; e.target.classList.toggle('on', boil); };
 $('view').onclick = (e) => { post.uniforms.mode.value ^= 1; e.target.classList.toggle('on', post.uniforms.mode.value === 1); };
 $('orbit').onclick = (e) => {
