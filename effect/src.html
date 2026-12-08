@@ -41,6 +41,7 @@
   <label>צפיפות קווים <input id="spacing" type="range" min="3" max="12" step="0.5" value="6"></label>
   <label>עובי קו <input id="weight" type="range" min="0.4" max="2" step="0.05" value="0.9"></label>
   <label>ניגודיות <input id="contrast" type="range" min="0.5" max="2" step="0.05" value="1"></label>
+  <label>אורך הצל <input id="fade" type="range" min="1" max="12" step="0.1" value="4"></label>
   <div class="row">
     <button id="boil">רעד ✎</button>
     <button id="view">תצוגת 3D</button>
@@ -89,7 +90,57 @@ const box = addObj(new THREE.BoxGeometry(1.15, 1.15, 1.15), 0.75, 0.575, 0.15, 0
 box.rotation.y = -0.35;
 const objects = [cyl, sph, box];
 
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: 1 }));
+// Shadow-only floor whose shadow fades with distance from the object casting it:
+// the floor shader measures how far each point is from the nearest object
+// (signed distance to the sphere, cylinder and box) and weakens the shadow with it.
+const shadowFade = {
+  uSph: { value: new THREE.Vector4() },             // centre, radius
+  uCyl: { value: new THREE.Vector4() },             // centre, radius
+  uCylH: { value: 0.85 },                           // half height
+  uBox: { value: new THREE.Vector4() },             // centre, rotation.y
+  uBoxH: { value: 0.575 },                          // half size
+  uFade: { value: 4.0 },                            // distance over which the shadow fades out
+  uLight: { value: new THREE.Vector3() },           // light position (floor shadow is ray-marched)
+};
+const groundMat = new THREE.ShadowMaterial({ opacity: 1 });
+groundMat.onBeforeCompile = (sh) => {
+  Object.assign(sh.uniforms, shadowFade);
+  sh.vertexShader = sh.vertexShader
+    .replace('void main() {', 'varying vec3 vWP;\nvoid main() {')
+    .replace('#include <project_vertex>', '#include <project_vertex>\n  vWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('void main() {', `varying vec3 vWP;
+      uniform vec4 uSph, uCyl, uBox; uniform float uCylH, uBoxH, uFade; uniform vec3 uLight;
+      float sdBox(vec3 p, vec3 b){ vec3 q = abs(p) - b; return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0); }
+      float sdCyl(vec3 p, float r, float h){ vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h); return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)); }
+      float nearest(vec3 p){
+        float d = length(p - uSph.xyz) - uSph.w;
+        d = min(d, sdCyl(p - uCyl.xyz, uCyl.w, uCylH));
+        vec3 q = p - uBox.xyz; float c = cos(uBox.w), s = sin(uBox.w);
+        q.xz = mat2(c, -s, s, c) * q.xz;
+        return min(d, sdBox(q, vec3(uBoxH)));
+      }
+      // soft shadow by marching the distance field towards the light: exact at the
+      // contact line (no gap), and the edge softens the further it is from the object
+      float floorShadow(vec3 ro){
+        vec3 toL = uLight - ro; float tmax = length(toL); vec3 rd = toL / tmax;
+        float res = 1.0, t = 0.005;
+        for (int i = 0; i < 80; i++){
+          float h = nearest(ro + rd * t);
+          if (h < 0.0005) return 0.0;
+          res = min(res, 9.0 * h / t);
+          t += clamp(h, 0.01, 0.35);
+          if (t > tmax) break;
+        }
+        return clamp(res, 0.0, 1.0);
+      }
+      void main() {`)
+    .replace('gl_FragColor = vec4( color, opacity * ( 1.0 - getShadowMask() ) );',
+      `float k = 1.0 - smoothstep(0.0, uFade, max(nearest(vWP), 0.0));
+       float lit = floorShadow(vWP + vec3(0.0, 0.0005, 0.0));
+       gl_FragColor = vec4( color, opacity * ( 1.0 - smoothstep(0.0, 1.0, lit) ) * pow(k, 0.45) );`);
+};
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), groundMat);
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
@@ -98,9 +149,9 @@ const light = new THREE.PointLight(0xffffff, Math.PI, 0, 0);
 light.position.set(-2.1, 3.0, 1.4);
 light.castShadow = true;
 light.shadow.mapSize.set(2048, 2048);
-light.shadow.bias = -0.003;
-light.shadow.normalBias = 0.02;
-light.shadow.radius = 3;
+light.shadow.bias = -0.0004;
+light.shadow.normalBias = 0.0;
+light.shadow.radius = 2;
 scene.add(light);
 const amb = new THREE.AmbientLight(0xffffff, 0.0);
 scene.add(amb);
@@ -329,6 +380,7 @@ const $ = (id) => document.getElementById(id);
 $('spacing').oninput = (e) => post.uniforms.spacing.value = +e.target.value;
 $('weight').oninput = (e) => post.uniforms.weight.value = +e.target.value;
 $('contrast').oninput = (e) => post.uniforms.contrast.value = +e.target.value;
+$('fade').oninput = (e) => shadowFade.uFade.value = +e.target.value;
 let boil = false, orbit = false, orbitT = 0, liftMode = false;
 $('lift').onclick = (e) => { liftMode = !liftMode; e.target.classList.toggle('on', liftMode); };
 if (innerWidth < 600) $('hud').classList.add('min');
@@ -357,6 +409,11 @@ function frame() {
     light.position.z = Math.sin(orbitT) * r;
   }
   post.uniforms.seed.value = boil ? Math.floor(t * 6) * 0.731 % 10 : 0;
+
+  shadowFade.uSph.value.set(sph.position.x, sph.position.y, sph.position.z, 0.62);
+  shadowFade.uCyl.value.set(cyl.position.x, cyl.position.y, cyl.position.z, 0.55);
+  shadowFade.uBox.value.set(box.position.x, box.position.y, box.position.z, box.rotation.y);
+  shadowFade.uLight.value.copy(light.position);
 
   // pass 1: lit (white objects, shadow-only ground, white sky)
   ground.visible = true;
