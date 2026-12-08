@@ -8,6 +8,7 @@
   const DPR = Math.min(window.devicePixelRatio || 1, 2);
 
   // --- hand-drawn stroke layers, drawn once to canvases ---
+  const LAYER_CANVASES = [];
   let seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   function layer(angleDeg, spacing, offset, size) {
@@ -34,6 +35,7 @@
         x += len + gap;
       }
     }
+    LAYER_CANVASES.push(c);
     return c.toDataURL();
   }
   const SP = 11;
@@ -62,10 +64,109 @@
   });
 
   // --- hatched cast shadow under the cube ---
-  const shadow = document.createElement('div');
+  // A real cast shadow: the cube's 8 corners are projected from the light onto a
+  // floor at the cube's lowest corner, so the shadow always touches the cube.
+  const shadow = document.createElement('canvas');
   shadow.className = 'hatch-shadow';
-  shadow.style.backgroundImage = `url(${LAYERS[0].url}), url(${LAYERS[1].url})`;
   sceneEl.before(shadow);
+  const sg = shadow.getContext('2d');
+  // seamless tiles: strokes along x-y=c, x+y=c and y=c, each drawn with 9 wrapped copies
+  function tile(kind, T = 120, n = 11) {
+    const c = document.createElement('canvas');
+    c.width = c.height = T * DPR;
+    const g = c.getContext('2d');
+    g.scale(DPR, DPR);
+    g.strokeStyle = 'rgba(22,22,24,0.9)';
+    g.lineCap = 'round';
+    const dirs = { a: [1, 1], b: [1, -1], h: [1, 0] }[kind];
+    const L = kind === 'h' ? T : T * Math.SQRT2;
+    const ux = dirs[0] / Math.hypot(...dirs), uy = dirs[1] / Math.hypot(...dirs);
+    for (let i = 0; i < n; i++) {
+      // start point of line i on the tile edge
+      const sx = kind === 'h' ? 0 : (kind === 'a' ? (i * T) / n : (i * T) / n);
+      const sy = kind === 'h' ? (i * T) / n + T / n / 2 : (kind === 'a' ? 0 : T);
+      let d = rnd() * 20;
+      while (d < L) {
+        const len = Math.min(L - d, 25 + rnd() * 60);
+        const wob = (rnd() - 0.5) * 2.2;
+        g.lineWidth = 1.1 + rnd() * 0.8;
+        for (const ox of [-T, 0, T]) for (const oy of [-T, 0, T]) {
+          const x0 = sx + ux * d + ox, y0 = sy + uy * d + oy;
+          g.beginPath();
+          g.moveTo(x0, y0);
+          g.quadraticCurveTo(x0 + ux * len / 2 - uy * wob, y0 + uy * len / 2 + ux * wob, x0 + ux * len, y0 + uy * len);
+          g.stroke();
+        }
+        d += len + (rnd() < 0.3 ? 4 + rnd() * 6 : 1);
+      }
+    }
+    return c;
+  }
+  const pats = [tile('a'), tile('b'), tile('a', 120, 22)].map((c) => {
+    const pt = sg.createPattern(c, 'repeat');
+    pt.setTransform(new DOMMatrix().scale(1 / DPR));
+    return pt;
+  });
+  const HALF = 130, PERSP = 800;
+  const CORNERS = [];
+  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) CORNERS.push([x * HALF, y * HALF, z * HALF]);
+  function hull(pts) {
+    pts = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    for (const p of pts) { while (lo.length > 1 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (const p of pts.slice().reverse()) { while (up.length > 1 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  }
+  function drawShadow(m, Lp, sr, cr) {
+    const w = Math.round(sr.width * DPR), h = Math.round(sr.height * DPR);
+    if (shadow.width !== w || shadow.height !== h) { shadow.width = w; shadow.height = h; }
+    sg.setTransform(1, 0, 0, 1, 0, 0);
+    sg.clearRect(0, 0, w, h);
+    // cube corners in scene space (origin = cube centre, CSS axes: y down, z to viewer)
+    const V = CORNERS.map(([x, y, z]) => { const p = m.transformPoint(new DOMPoint(x, y, z)); return [p.x, p.y, p.z]; });
+    const G = Math.max(...V.map((v) => v[1]));            // floor at the lowest corner
+    const P = [Lp[0], Math.min(Lp[1], G - 80), Lp[2]];     // light kept above the floor
+    const S = V.map(([x, y, z]) => {
+      const t = Math.min(8, (G - P[1]) / Math.max(1e-3, y - P[1]));
+      return [P[0] + (x - P[0]) * t, P[2] + (z - P[2]) * t]; // (x, z) on the floor
+    });
+    // project floor points to the screen with the scene's CSS perspective
+    const ox = cr.left - sr.left + cr.width / 2, oy = cr.top - sr.top + cr.height * 0.45;
+    const cyOff = cr.height * 0.05; // cube centre sits 5% below the perspective origin
+    const proj = (x, y, z) => { const k = PERSP / (PERSP - z); return [ox + x * k, oy + (y + cyOff) * k]; };
+    const poly = hull(S).map(([x, z]) => proj(x, G, z));
+    const foot = proj(0, G, 0);
+    let reach = 1;
+    for (const [x, y] of poly) reach = Math.max(reach, Math.hypot(x - foot[0], y - foot[1]));
+    sg.scale(DPR, DPR);
+    sg.beginPath();
+    poly.forEach(([x, y], i) => (i ? sg.lineTo(x, y) : sg.moveTo(x, y)));
+    sg.closePath();
+    sg.save();
+    sg.clip();
+    // layers added from the shortest reach to the longest: crosshatch near the
+    // contact point, single strokes further out, then nothing
+    const fade = (r, a0) => {
+      sg.globalCompositeOperation = 'destination-in';
+      const g = sg.createRadialGradient(foot[0], foot[1], 0, foot[0], foot[1], Math.max(1, r));
+      g.addColorStop(0, `rgba(0,0,0,${a0})`);
+      g.addColorStop(0.45, `rgba(0,0,0,${a0 * 0.45})`);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      sg.fillStyle = g;
+      sg.fillRect(0, 0, sr.width, sr.height);
+      sg.globalCompositeOperation = 'source-over';
+    };
+    const R0 = Math.min(reach, 480); // a shadow fades over a fixed distance, however long it is
+    sg.fillStyle = pats[2]; sg.fillRect(0, 0, sr.width, sr.height);
+    fade(R0 * 0.4, 1);
+    sg.fillStyle = pats[1]; sg.fillRect(0, 0, sr.width, sr.height);
+    fade(R0 * 0.7, 1);
+    sg.fillStyle = pats[0]; sg.fillRect(0, 0, sr.width, sr.height);
+    fade(R0, 0.7);
+    sg.restore();
+    sg.globalCompositeOperation = 'source-over';
+  }
 
   // --- the light (yellow dot), draggable ---
   const light = document.createElement('div');
@@ -118,10 +219,7 @@
       f.hs.forEach((h, i) => { h.style.opacity = ramp(dark, LAYERS[i].from, LAYERS[i].to).toFixed(3); });
       if (f.img) f.img.style.filter = `brightness(${(0.5 + 0.55 * lit).toFixed(3)})`;
     }
-    // shadow falls away from the light, longer when the light is low
-    const sx = -(px - cx) * 0.45, sy = 150 + Math.max(0, cy - py) * -0.05;
-    const stretch = 1 + Math.min(1.2, Math.abs(px - cx) / 600);
-    shadow.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) scaleX(${stretch.toFixed(3)})`;
+    drawShadow(new DOMMatrix(base), [px - cx, py - cy, 320], sr, cr);
     requestAnimationFrame(tick);
   }
   tick();

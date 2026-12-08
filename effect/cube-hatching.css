@@ -12,15 +12,8 @@
   .face::after { box-shadow: inset 0 0 0 2px rgba(22,22,24,0.9); z-index: 2; transition: box-shadow 0.3s; }
   .face.revealed::after { box-shadow: inset 0 0 0 2px rgba(255,255,255,0.5); }
   .hatch-shadow {
-    position: absolute; left: 50%; top: 50%;
-    width: 340px; height: 90px;
-    margin: 0 0 0 -170px;
+    position: absolute; inset: 0; width: 100%; height: 100%;
     pointer-events: none;
-    background-size: 220px 220px;
-    -webkit-mask-image: radial-gradient(closest-side, #000 62%, transparent 100%);
-            mask-image: radial-gradient(closest-side, #000 62%, transparent 100%);
-    opacity: 0.7;
-    z-index: 0;
   }
   .hatch-light {
     position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px;
