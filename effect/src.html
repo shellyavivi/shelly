@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="he">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Light-Reactive Hatching</title>
+<meta name="claude:search" content="An interactive 3D still life of a sphere, cylinder and cube drawn as a pen-and-ink sketch. Drag the yellow light and the cross-hatching and cast shadows redraw live. Objects can be dragged, lifted and rotated. A hatching / crosshatch shader, like a Grease Pencil light-reactive line-art effect.">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #b6b5b9; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+  canvas.dragging { cursor: grabbing; }
+  canvas.hover { cursor: pointer; }
+  .hud {
+    position: fixed; left: 16px; bottom: 16px;
+    font: 500 12px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: #1b1b1d; background: rgba(255,255,255,.55); backdrop-filter: blur(6px);
+    border: 1px solid rgba(0,0,0,.12); border-radius: 10px; padding: 10px 12px;
+    direction: rtl; user-select: none; max-width: 260px;
+  }
+  .hud b { font-weight: 700; }
+  .hud label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+  .hud input[type=range] { width: 120px; accent-color: #1b1b1d; }
+  .hud .row { display: flex; gap: 6px; margin-top: 8px; }
+  .hud button {
+    font: inherit; border: 1px solid rgba(0,0,0,.25); background: rgba(255,255,255,.7);
+    border-radius: 6px; padding: 3px 8px; cursor: pointer; color: inherit;
+  }
+  .hud button.on { background: #1b1b1d; color: #fff; }
+  .hud .hint { opacity: .7; margin-top: 6px; }
+  .hud.min > :not(.top) { display: none; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .top button { padding: 0 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud" id="hud">
+  <div class="top"><b>Light-reactive hatching</b><button id="min" title="מזער">–</button></div>
+  <div class="hint">גררו את הנקודה הצהובה (האור) · גררו אובייקטים · Shift+גרירה = הרמה · גלגלת על אובייקט = סיבוב · גרירה ברקע = מצלמה</div>
+  <label>צפיפות קווים <input id="spacing" type="range" min="3" max="12" step="0.5" value="6"></label>
+  <label>עובי קו <input id="weight" type="range" min="0.4" max="2" step="0.05" value="0.9"></label>
+  <label>ניגודיות <input id="contrast" type="range" min="0.5" max="2" step="0.05" value="1"></label>
+  <div class="row">
+    <button id="boil">רעד ✎</button>
+    <button id="view">תצוגת 3D</button>
+    <button id="orbit">אור מסתובב</button>
+  </div>
+</div>
+
+<script type="importmap">{"imports":{"three":"__THREE_URL__"}}</script>
+<script type="module">
+import * as THREE from 'three';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+
+// ---------- Scene ----------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
+const target = new THREE.Vector3(0, 0.75, 0);
+let camAz = 0.08, camEl = 0.27, camDist = 11.5;
+function placeCamera() {
+  camera.position.set(
+    target.x + camDist * Math.cos(camEl) * Math.sin(camAz),
+    target.y + camDist * Math.sin(camEl),
+    target.z + camDist * Math.cos(camEl) * Math.cos(camAz));
+  camera.lookAt(target);
+}
+placeCamera();
+
+const white = new THREE.MeshLambertMaterial({ color: 0xffffff });
+function addObj(geo, x, y, z, rest) {
+  const m = new THREE.Mesh(geo, white);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  m.userData.rest = rest; // minimum y (resting on the ground)
+  scene.add(m);
+  return m;
+}
+const cyl = addObj(new THREE.CylinderGeometry(0.55, 0.55, 1.7, 96, 1), -0.45, 0.85, -0.7, 0.85);
+const sph = addObj(new THREE.SphereGeometry(0.62, 96, 64), -1.15, 0.62, 0.55, 0.62);
+const box = addObj(new THREE.BoxGeometry(1.15, 1.15, 1.15), 0.75, 0.575, 0.15, 0.575);
+box.rotation.y = -0.35;
+const objects = [cyl, sph, box];
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: 1 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const light = new THREE.PointLight(0xffffff, Math.PI, 0, 0);
+light.position.set(-2.1, 3.0, 1.4);
+light.castShadow = true;
+light.shadow.mapSize.set(2048, 2048);
+light.shadow.bias = -0.003;
+light.shadow.normalBias = 0.02;
+light.shadow.radius = 3;
+scene.add(light);
+const amb = new THREE.AmbientLight(0xffffff, 0.0);
+scene.add(amb);
+
+// ---------- Render targets ----------
+const rtLit = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+const rtNorm = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+rtNorm.depthTexture = new THREE.DepthTexture(1, 1);
+rtNorm.depthTexture.type = THREE.FloatType;
+const normalMat = new THREE.MeshNormalMaterial();
+
+// ---------- Hatching composite ----------
+const post = new THREE.ShaderMaterial({
+  uniforms: {
+    tLit: { value: rtLit.texture },
+    tNorm: { value: rtNorm.texture },
+    tDepth: { value: rtNorm.depthTexture },
+    res: { value: new THREE.Vector2() },
+    dpr: { value: 1 },
+    near: { value: camera.near }, far: { value: camera.far },
+    seed: { value: 0 },
+    spacing: { value: 6 }, weight: { value: 0.9 }, contrast: { value: 1 },
+    lightPx: { value: new THREE.Vector3() },
+    mode: { value: 0 },
+  },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tLit, tNorm, tDepth;
+    uniform vec2 res; uniform float dpr, near, far, seed, spacing, weight, contrast;
+    uniform vec3 lightPx; uniform int mode;
+
+    float hash(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+      return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y);
+    }
+    mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+    float linDepth(float z){ float n = near, f = far; return (2.0*n*f) / (f + n - (z*2.0-1.0)*(f-n)); }
+
+    // one family of hand-drawn parallel strokes
+    float strokes(vec2 p, float ang, float sp, float w, float off){
+      vec2 r = rot(ang) * p;
+      r.y += off * sp;
+      float id = floor(r.y / sp);
+      float wob = (noise(vec2(id*1.7 + seed, r.x*0.008/dpr)) - 0.5) * sp * 0.22;
+      float y = r.y + wob;
+      float d = abs(fract(y / sp) - 0.5) * sp;          // distance to stroke centre
+      float brk = noise(vec2(id*5.13 + seed*3.0, r.x / (26.0*dpr) + id*0.37));
+      float ww = w * smoothstep(0.08, 0.3, brk) * (0.8 + 0.4*noise(vec2(r.x*0.05/dpr, id)));
+      return clamp(ww - d + 0.5, 0.0, 1.0) * clamp(ww * 2.0, 0.0, 1.0);   // pixel coverage of a stroke of half-width ww
+    }
+    float ramp(float d, float a, float b){ return clamp((d - a) / (b - a), 0.0, 1.0); }
+
+    void main(){
+      vec2 px = gl_FragCoord.xy;
+      // hand-drawn wobble on the sampling position
+      vec2 jit = (vec2(noise(px*0.018/dpr + seed), noise(px*0.018/dpr + 17.0 + seed)) - 0.5) * 1.3 * dpr;
+      vec2 uv = (px + jit) / res;
+
+      vec3 lit = texture2D(tLit, uv).rgb;
+      if (mode == 1) { gl_FragColor = vec4(pow(lit*0.85 + 0.08, vec3(1.0/2.2)), 1.0); }
+      else {
+        float lum = clamp(dot(lit, vec3(0.333)), 0.0, 1.0);
+        float dark = clamp((1.0 - smoothstep(0.0, 0.7, lum)) * contrast, 0.0, 1.0);
+
+        // ---- outlines from normals + depth ----
+        vec2 t = dpr * 1.1 / res;
+        float dc = linDepth(texture2D(tDepth, uv).r);
+        vec3 nc = texture2D(tNorm, uv).rgb;
+        float e = 0.0;
+        for (int i = 0; i < 4; i++){
+          vec2 o = i==0 ? vec2(t.x,0.0) : i==1 ? vec2(-t.x,0.0) : i==2 ? vec2(0.0,t.y) : vec2(0.0,-t.y);
+          float ds = linDepth(texture2D(tDepth, uv + o).r);
+          vec3 ns = texture2D(tNorm, uv + o).rgb;
+          e = max(e, smoothstep(0.035, 0.08, abs(ds - dc) / min(ds, dc)));
+          e = max(e, smoothstep(0.18, 0.35, length(ns - nc)));
+        }
+        // break the contour slightly, like a pen lifting
+        e *= 0.75 + 0.25 * smoothstep(0.2, 0.5, noise(px*0.04/dpr + seed*2.0));
+
+        // ---- tonal hatching: more layers as it gets darker ----
+        vec2 p = px;
+        float sp = spacing * dpr, w = weight * dpr;
+        float h = 0.0;
+        h = max(h, strokes(p,  0.62, sp,       w * ramp(dark, 0.10, 0.30), 0.0));
+        h = max(h, strokes(p, -0.78, sp,       w * ramp(dark, 0.32, 0.55), 0.3));
+        h = max(h, strokes(p,  0.62, sp,       w * ramp(dark, 0.58, 0.78), 0.5));
+        h = max(h, strokes(p,  0.05, sp*1.1,   w * ramp(dark, 0.74, 0.92), 0.2));
+        h = max(h, strokes(p, -0.78, sp,       w * ramp(dark, 0.86, 1.00), 0.8));
+
+        float ink = max(h, e);
+        vec3 paper = vec3(0.714, 0.710, 0.725);
+        paper *= 0.985 + 0.03 * noise(px * 0.6 / dpr);
+        vec3 inkC = vec3(0.07, 0.07, 0.08);
+        vec3 col = mix(paper, inkC, ink);
+        gl_FragColor = vec4(col, 1.0);
+      }
+
+      // ---- the light handle (yellow dot) ----
+      float r = 12.0 * dpr;
+      float dl = length(px - lightPx.xy);
+      float dot_ = 1.0 - smoothstep(r - 1.0, r + 1.0, dl);
+      float glow = exp(-pow(max(dl - r, 0.0) / (10.0*dpr), 2.0)) * 0.25 * lightPx.z;
+      vec3 yel = vec3(0.86, 0.82, 0.36);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, yel, max(dot_ * 0.92, glow));
+    }`,
+  depthTest: false, depthWrite: false,
+});
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), post));
+
+// ---------- Resize ----------
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight, d = renderer.getPixelRatio();
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  rtLit.setSize(w * d, h * d);
+  rtNorm.setSize(w * d, h * d);
+  post.uniforms.res.value.set(w * d, h * d);
+  post.uniforms.dpr.value = d;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- Interaction ----------
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const plane = new THREE.Plane();
+const hit = new THREE.Vector3();
+const grabOffset = new THREE.Vector3();
+let drag = null; // {type:'light'|'obj'|'cam', ...}
+let hoverLight = 0;
+
+function setNDC(e) {
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+}
+function lightScreen() {
+  const v = light.position.clone().project(camera);
+  return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight };
+}
+window.__lightScreen = lightScreen;
+function nearLight(e) {
+  const s = lightScreen();
+  return Math.hypot(e.clientX - s.x, e.clientY - s.y) < 24;
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  setNDC(e);
+  stopOrbit();
+  if (nearLight(e)) {
+    const n = camera.getWorldDirection(new THREE.Vector3()).negate();
+    plane.setFromNormalAndCoplanarPoint(n, light.position);
+    ray.ray.intersectPlane(plane, hit);
+    grabOffset.copy(light.position).sub(hit);
+    drag = { type: 'light' };
+  } else {
+    const hits = ray.intersectObjects(objects, false);
+    if (hits.length) {
+      const o = hits[0].object;
+      drag = { type: 'obj', o, lift: e.shiftKey };
+      if (e.shiftKey) {
+        const n = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize().negate();
+        plane.setFromNormalAndCoplanarPoint(n, hits[0].point);
+      } else {
+        plane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), hits[0].point);
+      }
+      grabOffset.copy(o.position).sub(hits[0].point);
+    } else {
+      drag = { type: 'cam', x: e.clientX, y: e.clientY, az: camAz, el: camEl };
+    }
+  }
+  canvas.classList.add('dragging');
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) {
+    const over = nearLight(e);
+    hoverLight = over ? 1 : 0;
+    setNDC(e);
+    canvas.classList.toggle('hover', over || ray.intersectObjects(objects, false).length > 0);
+    return;
+  }
+  setNDC(e);
+  if (drag.type === 'light') {
+    if (ray.ray.intersectPlane(plane, hit)) {
+      light.position.copy(hit).add(grabOffset);
+      light.position.y = Math.max(0.35, light.position.y);
+    }
+  } else if (drag.type === 'obj') {
+    if (ray.ray.intersectPlane(plane, hit)) {
+      const p = hit.add(grabOffset);
+      const o = drag.o;
+      if (drag.lift) o.position.y = THREE.MathUtils.clamp(p.y, o.userData.rest, 4);
+      else { o.position.x = THREE.MathUtils.clamp(p.x, -4, 4); o.position.z = THREE.MathUtils.clamp(p.z, -4, 3); }
+    }
+  } else {
+    camAz = drag.az - (e.clientX - drag.x) * 0.006;
+    camEl = THREE.MathUtils.clamp(drag.el + (e.clientY - drag.y) * 0.004, 0.05, 1.3);
+    placeCamera();
+  }
+});
+const endDrag = () => { drag = null; canvas.classList.remove('dragging'); };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  setNDC(e);
+  const hits = ray.intersectObjects(objects, false);
+  if (hits.length) hits[0].object.rotation.y += e.deltaY * 0.004;
+  else { camDist = THREE.MathUtils.clamp(camDist + e.deltaY * 0.01, 5, 16); placeCamera(); }
+}, { passive: false });
+
+// ---------- HUD ----------
+const $ = (id) => document.getElementById(id);
+$('spacing').oninput = (e) => post.uniforms.spacing.value = +e.target.value;
+$('weight').oninput = (e) => post.uniforms.weight.value = +e.target.value;
+$('contrast').oninput = (e) => post.uniforms.contrast.value = +e.target.value;
+let boil = false, orbit = false, orbitT = 0;
+$('boil').onclick = (e) => { boil = !boil; e.target.classList.toggle('on', boil); };
+$('view').onclick = (e) => { post.uniforms.mode.value ^= 1; e.target.classList.toggle('on', post.uniforms.mode.value === 1); };
+$('orbit').onclick = (e) => {
+  orbit = !orbit; e.target.classList.toggle('on', orbit);
+  if (orbit) orbitT = Math.atan2(light.position.z, light.position.x);
+};
+function stopOrbit() { if (orbit) { orbit = false; $('orbit').classList.remove('on'); } }
+$('min').onclick = () => $('hud').classList.toggle('min');
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'v' || e.key === 'V') $('view').click();
+  if (e.key === 'b' || e.key === 'B') $('boil').click();
+});
+
+// ---------- Loop ----------
+const clock = new THREE.Clock();
+function frame() {
+  const t = clock.getElapsedTime();
+  const dt = clock.getDelta();
+  if (orbit) {
+    orbitT += 0.008;
+    const r = Math.hypot(light.position.x, light.position.z) || 3;
+    light.position.x = Math.cos(orbitT) * r;
+    light.position.z = Math.sin(orbitT) * r;
+  }
+  post.uniforms.seed.value = boil ? Math.floor(t * 6) * 0.731 % 10 : 0;
+
+  // pass 1: lit (white objects, shadow-only ground, white sky)
+  ground.visible = true;
+  renderer.setClearColor(0xffffff, 1);
+  renderer.setRenderTarget(rtLit);
+  renderer.render(scene, camera);
+
+  // pass 2: normals + depth (objects only, so contours ignore the ground)
+  ground.visible = false;
+  scene.overrideMaterial = normalMat;
+  renderer.setClearColor(0x000000, 0);
+  renderer.setRenderTarget(rtNorm);
+  renderer.render(scene, camera);
+  scene.overrideMaterial = null;
+
+  // pass 3: hatching composite
+  const s = lightScreen(), d = renderer.getPixelRatio();
+  const lp = post.uniforms.lightPx.value;
+  lp.x = s.x * d; lp.y = (innerHeight - s.y) * d;
+  lp.z += ((hoverLight || (drag && drag.type === 'light') ? 1 : 0.35) - lp.z) * 0.2;
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>
